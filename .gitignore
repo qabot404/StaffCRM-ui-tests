@@ -1,0 +1,18 @@
+# Секреты
+.env
+
+# Окружение и кэш
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Отчёты Allure и отладка
+allure-results/
+allure-report/
+tests/ui/debug_*.png
+
+# IDE и система
+.idea/
+.DS_Store
