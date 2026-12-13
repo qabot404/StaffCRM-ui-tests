@@ -8,10 +8,9 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
-# Отчёты Allure и отладка
+# Отчёты Allure
 allure-results/
 allure-report/
-tests/ui/debug_*.png
 
 # IDE и система
 .idea/

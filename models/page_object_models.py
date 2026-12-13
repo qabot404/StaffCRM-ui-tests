@@ -2,15 +2,17 @@ import re
 
 from playwright.sync_api import Page, expect, TimeoutError as PlaywrightTimeoutError
 
-from constants import ADMIN_PATH, DIRECTORY_PATH, LOGIN_PATH, USERS_PATH
+from constants import ADMIN_PATH, DIRECTORY_PATH, HR_COLUMN_HEADER, LOGIN_PATH, USERS_PATH
 from models.base_page import BasePage
 
-SEARCH_RETRIES = 3
 SEARCH_TIMEOUT_MS = 10_000
+ABSENT_CHECK_TIMEOUT_MS = 3_000
 DIALOG_SHOW_TIMEOUT_MS = 3_000
-DIALOG_ACTION_TIMEOUT_MS = 5_000
-DIRECTORY_LOAD_PAUSE_MS = 1_500
+DIALOG_TIMEOUT_MS = 5_000
 DATE_TYPING_DELAY_MS = 30
+DELETE_RETRIES = 3
+ACCESS_CHECK_TIMEOUT_MS = 5_000
+DIRECTORY_LOAD_PAUSE_MS = 1_500
 
 
 # ---------------------------------------------------------------------------
@@ -54,11 +56,17 @@ class StaffAdminPage(BasePage):
 
     def assert_access_denied(self):
         """Сотрудник не должен видеть содержимое админки"""
-        self.page.wait_for_load_state("load")
+        section_title = self.page.get_by_text("Пользователи и роли")
+        try:
+            # Если раздел всё-таки отрисуется, проверки ниже упадут
+            section_title.wait_for(timeout=ACCESS_CHECK_TIMEOUT_MS)
+        except PlaywrightTimeoutError:
+            pass
 
-        expect(self.page.get_by_role("heading", name="Пользователи")).not_to_be_visible()
+        expect(section_title).not_to_be_visible()
         expect(self.page.get_by_role("button", name="Новый пользователь")).not_to_be_visible()
-        expect(self.page.locator("table tbody tr")).to_have_count(0)
+        expect(self.page.get_by_role("button", name="Применить")).not_to_be_visible()
+        expect(self.page.locator("table")).to_have_count(0)
 
 
 # ---------------------------------------------------------------------------
@@ -89,8 +97,6 @@ class StaffUsersPage(BasePage):
         # Статус, права, удаление
         self.apply_button = "button:has-text('Применить')"
         self.confirm_button = "button:has-text('Подтвердить')"
-        self.trash_icon = "svg.bin"
-        self.hr_column_index = 1  # колонка «Управление кандидатами»
 
     # ----- Навигация и вспомогательные методы -----
     def open(self):
@@ -99,12 +105,6 @@ class StaffUsersPage(BasePage):
 
     def _row(self, email: str):
         return self.page.locator(self.table_rows, has_text=email).first
-
-    def _click_search(self, input_selector: str):
-        """Нажать кнопку «Поиск», расположенную после поля ввода"""
-        self.page.locator(input_selector).locator(
-            "xpath=following::button[normalize-space()='Поиск'][1]"
-        ).click()
 
     def _apply(self):
         """Нажать «Применить» и дождаться PATCH и обновления списка"""
@@ -128,12 +128,21 @@ class StaffUsersPage(BasePage):
         self.action.enter_text_to_element(self.password_input, password)
         self.action.enter_text_to_element(self.repeat_password_input, repeat_password)
 
+    def submit_create_form(self):
+        """Нажать «Создать» в открытой форме"""
+        self.action.click_element(self.submit_button)
+
+    def double_click_submit(self):
+        """Дважды кликнуть «Создать» и дождаться ответа регистрации"""
+        with self.page.expect_response("**/api/v1/auth/reg"):
+            self.page.locator(self.submit_button).dblclick()
+
     def create_user(self, last_name, first_name, email, password):
         """Создать пользователя через форму и вернуть ответ регистрации"""
         self.open_create_form()
         self.fill_user_form(last_name, first_name, email, password, password)
         with self.page.expect_response("**/api/v1/auth/reg") as response_info:
-            self.action.click_element(self.submit_button)
+            self.submit_create_form()
         return response_info.value
 
     def open_user(self, email: str):
@@ -147,18 +156,27 @@ class StaffUsersPage(BasePage):
         self.action.wait_for_element(self.modal, state="hidden")
 
     # ----- Поиск -----
-    def search_by_email(self, email: str):
-        """Найти пользователя по email, повторяя поиск при долгой загрузке"""
-        row = self.page.locator(self.table_rows, has_text=email)
-        for attempt in range(SEARCH_RETRIES):
-            self.action.enter_text_to_element(self.search_input, email)
+    def _search(self, email: str):
+        """Выполнить поиск и дождаться ответа сервера"""
+        self.action.enter_text_to_element(self.search_input, email)
+        with self.page.expect_response(
+                lambda r: r.request.method == "POST" and "/api/v1/user/search" in r.url
+        ):
             self._click_search(self.search_input)
-            try:
-                row.first.wait_for(timeout=SEARCH_TIMEOUT_MS)
-                return
-            except PlaywrightTimeoutError:
-                if attempt == SEARCH_RETRIES - 1:
-                    raise
+
+    def search_by_email(self, email: str):
+        """Найти пользователя по email; если строки нет, тест падает по таймауту"""
+        self._search(email)
+        expect(self._row(email)).to_be_visible(timeout=SEARCH_TIMEOUT_MS)
+
+    def find_user(self, email: str) -> bool:
+        """Вернуть True, если поиск находит пользователя по email"""
+        self._search(email)
+        try:
+            expect(self._row(email)).to_be_visible(timeout=ABSENT_CHECK_TIMEOUT_MS)
+        except AssertionError:
+            return False
+        return True
 
     # ----- Статус и права -----
     def block_user(self, email: str):
@@ -170,8 +188,15 @@ class StaffUsersPage(BasePage):
         self.page.get_by_text("Заблокирован", exact=True).last.click()
         self._apply()
 
+    def _hr_checkbox(self, email: str):
+        """Чекбокс HR-доступа: колонку ищем по тексту заголовка, а не по номеру"""
+        headers = [" ".join(text.split()) for text in self.page.locator("table thead th").all_inner_texts()]
+        index = next((i for i, text in enumerate(headers) if HR_COLUMN_HEADER in text), None)
+        assert index is not None, f"В таблице нет колонки «{HR_COLUMN_HEADER}»: {headers}"
+        return self._row(email).locator("td").nth(index).locator("input[type='checkbox']")
+
     def set_hr_access(self, email: str, enabled: bool = True):
-        checkbox = self._row(email).locator("input[type='checkbox']").nth(self.hr_column_index)
+        checkbox = self._hr_checkbox(email)
         if checkbox.is_checked() != enabled:
             checkbox.click()
         self._expect_checked(checkbox, enabled)
@@ -204,19 +229,23 @@ class StaffUsersPage(BasePage):
         )
 
     def _confirm_delete(self, email: str):
-        """Отметить чекбокс удаления и подтвердить диалог (с повторными попытками)"""
+        """
+        Отметить чекбокс удаления (последний в строке) и подтвердить диалог.
+        После поиска страница ещё догружает справочники и перерисовывает таблицу, поэтому
+        перед кликом пауза, а при неудаче вся цепочка повторяется на свежей странице.
+        """
         dialog = self.page.locator("div[role='dialog']").first
-        for _ in range(SEARCH_RETRIES):
+        for _ in range(DELETE_RETRIES):
             self.search_by_email(email)  # после «Применить» таблица сбрасывается
-            self.page.wait_for_timeout(DIRECTORY_LOAD_PAUSE_MS)  # справочники догружаются после поиска
+            self.page.wait_for_timeout(DIRECTORY_LOAD_PAUSE_MS)
             self._row(email).locator("input[type='checkbox']").last.click()
             try:
-                dialog.wait_for(state="visible", timeout=DIALOG_SHOW_TIMEOUT_MS)
-                dialog.get_by_role("button", name="Подтвердить").click(timeout=DIALOG_ACTION_TIMEOUT_MS)
-                dialog.wait_for(state="hidden", timeout=DIALOG_ACTION_TIMEOUT_MS)
+                expect(dialog).to_be_visible(timeout=DIALOG_SHOW_TIMEOUT_MS)
+                dialog.get_by_role("button", name="Подтвердить").click(timeout=DIALOG_TIMEOUT_MS)
+                expect(dialog).to_be_hidden(timeout=DIALOG_TIMEOUT_MS)
                 return
-            except PlaywrightTimeoutError:
-                continue
+            except (PlaywrightTimeoutError, AssertionError):
+                self.open()  # свежая страница: убирает зависший диалог и устаревшую таблицу
         raise AssertionError("Не удалось подтвердить удаление пользователя")
 
     # ----- Проверки -----
@@ -231,11 +260,7 @@ class StaffUsersPage(BasePage):
 
     def assert_user_deleted(self, email: str):
         """Выполнить поиск и убедиться, что пользователя в списке нет"""
-        self.action.enter_text_to_element(self.search_input, email)
-        with self.page.expect_response(
-                lambda r: r.request.method == "POST" and "/api/v1/user/search" in r.url
-        ):
-            self._click_search(self.search_input)
+        self._search(email)
         self.assert_user_not_in_list(email)
 
     def assert_first_name(self, email: str, name: str):
@@ -243,31 +268,50 @@ class StaffUsersPage(BasePage):
 
     def assert_hr_access(self, email: str, enabled: bool = True):
         self.search_by_email(email)
-        checkbox = self._row(email).locator("input[type='checkbox']").nth(self.hr_column_index)
-        self._expect_checked(checkbox, enabled)
+        self._expect_checked(self._hr_checkbox(email), enabled)
 
     def assert_form_is_open(self):
         expect(self.page.locator(self.modal)).to_be_visible()
+
+    def assert_password_autocomplete(self):
+        """Оба поля пароля имеют autocomplete=new-password"""
+        expect(self.page.locator(self.password_input)).to_have_attribute("autocomplete", "new-password")
+        expect(self.page.locator(self.repeat_password_input)).to_have_attribute(
+            "autocomplete", "new-password"
+        )
 
 
 # ---------------------------------------------------------------------------
 # Партнёры
 # ---------------------------------------------------------------------------
-class StaffPartnersBlock(StaffUsersPage):
+class StaffPartnersBlock(BasePage):
     """Блок «Партнёры» в разделе «Пользователи»"""
 
     def __init__(self, page: Page):
         super().__init__(page)
+        self.url = f"{self.home_url}{USERS_PATH}"
+
         self.add_partner_button = "button:has-text('Добавить партнера')"
         self.partner_search_input = "input[placeholder='Найти партнера']"
         self.partner_submit_button = ".modal button:has-text('Создать')"
+        self.save_button = ".modal button:has-text('Сохранить')"
 
         self.company_input = "input[name='label']"
         self.licenses_input = "input[name='maxLicenses']"
         self.date_from_input = "input[name='startDate']"
         self.date_to_input = "input[name='expirationDate']"
 
+        self.last_name_input = "input[name='lastName']"
+        self.first_name_input = "input[name='firstName']"
+        self.email_input = "input[name='email']"
+        self.password_input = "input[name='password']"
+        self.repeat_password_input = "input[name='repeatPassword']"
+
     # ----- Вспомогательные методы -----
+    def open(self):
+        self.open_url(self.url)
+        self.action.wait_for_element(self.add_partner_button)
+
     def _set_date(self, locator: str, value: str):
         """Ввести дату в календарное поле посимвольно и закрыть календарь"""
         field = self.page.locator(locator)
@@ -334,7 +378,7 @@ class StaffPartnersBlock(StaffUsersPage):
 
     def assert_licenses(self, company: str, licenses: int):
         expect(self._partner_row(company)).to_contain_text(
-            re.compile(rf"/\s*{licenses}\s*лицензий")
+            re.compile(rf"/\s*{licenses}\s*лиценз")
         )
 
 
@@ -352,6 +396,7 @@ class StaffDirectoryPage(BasePage):
         self.add_customer_button = "button:has-text('Добавить')"
         self.close_button = "button:has-text('Закрыть')"
         self.customer_icons = "[role=dialog] svg.bin"
+        self.rename_input = "[role=dialog] input:not([placeholder])"
 
     def open(self):
         self.open_url(self.url)
@@ -377,7 +422,7 @@ class StaffDirectoryPage(BasePage):
     def rename_customer(self, old_name: str, new_name: str):
         self.open_customers()
         self._customer_row(old_name).locator("svg.pen").click()
-        self.page.locator("input:not([placeholder])").fill(new_name)
+        self.page.locator(self.rename_input).fill(new_name)
         self.page.locator("button.btn-success:has(svg.save)").click()
 
     def delete_customer(self, name: str):

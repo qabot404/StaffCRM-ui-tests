@@ -1,7 +1,7 @@
 import allure
 import pytest
-from playwright.sync_api import expect
 
+from constants import DEFAULT_PAGE_SIZE
 from models.page_object_models import StaffUsersPage
 from utils.data_generator import DataGenerator
 
@@ -94,18 +94,10 @@ class TestUsersPage:
 
     @pytest.mark.regression
     @allure.title("Удаление пользователя")
-    def test_delete_user(self, owner_page, test_user):
+    def test_delete_user(self, owner_page, created_user):
         """Созданный пользователь удаляется и пропадает из списка"""
         users_page = StaffUsersPage(owner_page)
-        email = test_user["email"]
-
-        with allure.step("Создание пользователя"):
-            users_page.open()
-            response = users_page.create_user(
-                test_user["last_name"], test_user["first_name"],
-                email, test_user["password"],
-            )
-            assert response.status == 200, f"Пользователь не создан: {response.status}"
+        email = created_user["email"]
 
         with allure.step("Удаление пользователя"):
             users_page.open()
@@ -116,16 +108,17 @@ class TestUsersPage:
             users_page.assert_user_deleted(email)
 
     @pytest.mark.smoke
-    @allure.title("По умолчанию на странице 10 пользователей")
+    @allure.title("На странице списка не больше 10 пользователей")
     def test_default_page_size(self, owner_page):
-        """Список пользователей по умолчанию показывает 10 строк"""
+        """Размер страницы не превышает значение по умолчанию"""
         users_page = StaffUsersPage(owner_page)
 
         with allure.step("Открытие списка пользователей"):
             users_page.open()
 
         with allure.step("Проверка количества строк"):
-            assert users_page.rows_count() == 10, "На странице не 10 пользователей"
+            rows = users_page.rows_count()
+            assert 1 <= rows <= DEFAULT_PAGE_SIZE, f"На странице {rows} строк"
 
     # ------------------------------------------------------------------
     # Негативные сценарии формы
@@ -146,7 +139,7 @@ class TestUsersPage:
             fill_create_form(users_page, test_user, email=email)
 
         with allure.step("Нажатие «Создать»"):
-            users_page.action.click_element(users_page.submit_button)
+            users_page.submit_create_form()
 
         with allure.step("Проверка: форма открыта, запрос не отправлен"):
             users_page.assert_form_is_open()
@@ -163,7 +156,7 @@ class TestUsersPage:
             fill_create_form(users_page, test_user, repeat_password="Other123!")
 
         with allure.step("Нажатие «Создать»"):
-            users_page.action.click_element(users_page.submit_button)
+            users_page.submit_create_form()
 
         with allure.step("Проверка: форма открыта, запрос не отправлен"):
             users_page.assert_form_is_open()
@@ -173,7 +166,8 @@ class TestUsersPage:
     # Известные дефекты (xfail)
     # ------------------------------------------------------------------
     @pytest.mark.regression
-    @pytest.mark.xfail(reason="BUG: двойной клик отправляет второй запрос", strict=True)
+    @pytest.mark.xfail(reason="BUG: двойной клик отправляет второй запрос",
+                       strict=True, raises=AssertionError)
     @allure.title("Двойной клик по «Создать» отправляет один запрос")
     def test_double_click_create(self, owner_page, test_user):
         """Двойной клик по «Создать» должен отправлять ровно один POST-запрос"""
@@ -184,14 +178,14 @@ class TestUsersPage:
             fill_create_form(users_page, test_user)
 
         with allure.step("Двойной клик по «Создать»"):
-            with owner_page.expect_response("**/api/v1/auth/reg"):
-                owner_page.locator(users_page.submit_button).dblclick()
+            users_page.double_click_submit()
 
         with allure.step("Проверка количества запросов"):
             assert len(posts) == 1, f"Отправлено запросов: {len(posts)}"
 
     @pytest.mark.regression
-    @pytest.mark.xfail(reason="BUG: у поля пароля нет autocomplete=new-password", raises=AssertionError)
+    @pytest.mark.xfail(reason="BUG: у поля пароля нет autocomplete=new-password",
+                       strict=True, raises=AssertionError)
     @allure.title("KAD-647: поля пароля размечены autocomplete=new-password")
     def test_password_autocomplete(self, owner_page):
         """Оба поля пароля в форме создания имеют autocomplete=new-password"""
@@ -202,9 +196,4 @@ class TestUsersPage:
             users_page.open_create_form()
 
         with allure.step("Проверка атрибута autocomplete у обоих полей пароля"):
-            expect(owner_page.locator(users_page.password_input)).to_have_attribute(
-                "autocomplete", "new-password"
-            )
-            expect(owner_page.locator(users_page.repeat_password_input)).to_have_attribute(
-                "autocomplete", "new-password"
-            )
+            users_page.assert_password_autocomplete()

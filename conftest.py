@@ -1,5 +1,7 @@
+import logging
 from datetime import date, timedelta
 
+import allure
 import pytest
 from playwright.sync_api import sync_playwright
 
@@ -12,22 +14,40 @@ from models.page_object_models import (
 from resources.user_creds import EmployeeCreds, OwnerCreds
 from utils.data_generator import DataGenerator
 
+log = logging.getLogger(__name__)
 
-@pytest.fixture(scope="function")
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Запоминаем результат теста, чтобы фикстура page знала, упал ли он"""
+    outcome = yield
+    setattr(item, f"rep_{call.when}", outcome.get_result())
+
+
+@pytest.fixture(scope="session")
 def browser():
-    """Браузер Chromium на каждый тест, закрывается после теста"""
+    """Один браузер Chromium на весь запуск"""
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         yield browser
         browser.close()
 
 
-@pytest.fixture(scope="function")
-def page(browser):
-    """Чистая вкладка без сессии, закрывается после теста"""
-    page = browser.new_page()
+@pytest.fixture
+def page(browser, request):
+    """Чистая вкладка без сессии; при падении теста прикладывает скриншот к отчёту"""
+    context = browser.new_context()
+    page = context.new_page()
     yield page
-    page.close()
+
+    report = getattr(request.node, "rep_call", None)
+    if report is not None and report.failed:
+        allure.attach(
+            page.screenshot(full_page=True),
+            name="Скриншот при падении",
+            attachment_type=allure.attachment_type.PNG,
+        )
+    context.close()
 
 
 @pytest.fixture
@@ -59,9 +79,17 @@ def test_user():
     }
 
 
+def delete_user_if_exists(owner_page, email: str):
+    """Удалить пользователя, если он ещё есть"""
+    users_page = StaffUsersPage(owner_page)
+    users_page.open()
+    if users_page.find_user(email):
+        users_page.delete_user(email)
+
+
 @pytest.fixture
 def created_user(owner_page, test_user):
-    """Пользователь, созданный через UI; удаляется после теста"""
+    """Пользователь, созданный через UI; удаляется после теста, если тест не удалил его сам"""
     users_page = StaffUsersPage(owner_page)
     users_page.open()
     response = users_page.create_user(
@@ -72,13 +100,12 @@ def created_user(owner_page, test_user):
 
     yield test_user
 
-    users_page.open()
-    users_page.delete_user(test_user["email"])
+    delete_user_if_exists(owner_page, test_user["email"])
 
 
 @pytest.fixture
 def created_partner(owner_page, test_user):
-    """Партнёр с 3 лицензиями на 30 дней; после теста не удаляется"""
+    """Партнёр с 3 лицензиями на 30 дней; после теста удаляется его администратор (партнёра удалить нельзя)"""
     partners = StaffPartnersBlock(owner_page)
     partners.open()
     company = DataGenerator.generate_company_name()
@@ -100,6 +127,11 @@ def created_partner(owner_page, test_user):
         "date_from": date_from,
         "date_to": date_to,
     }
+
+    try:
+        delete_user_if_exists(owner_page, test_user["email"])
+    except Exception:  # уборка не должна ронять тест
+        log.warning("Не удалось удалить администратора партнёра", exc_info=True)
 
 
 @pytest.fixture

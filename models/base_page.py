@@ -22,6 +22,13 @@ class BasePage:
         """Обновить текущую страницу"""
         self.page.reload()
 
+    # ----- Общие элементы -----
+    def _click_search(self, input_selector: str):
+        """Нажать кнопку «Поиск», расположенную после поля ввода"""
+        self.page.locator(input_selector).locator(
+            "xpath=following::button[normalize-space()='Поиск'][1]"
+        ).click()
+
     # ----- Отчётность -----
     def make_screenshot_and_attach_to_allure(self):
         """Сделать скриншот и прикрепить его к отчёту Allure"""
