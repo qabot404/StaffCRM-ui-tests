@@ -1,7 +1,7 @@
 import allure
 import pytest
 
-from constants import DEFAULT_PAGE_SIZE
+from constants import DEFAULT_PAGE_SIZE, PER_PAGE_KEY, TOTAL_KEY
 from models.page_object_models import StaffUsersPage
 from utils.data_generator import DataGenerator
 
@@ -18,6 +18,17 @@ def track_registration_requests(page, only_post: bool = False) -> list:
 
     page.on("request", _collect)
     return sent
+
+
+def track_page_errors(page) -> list:
+    """Список JS-ошибок страницы: пополняется по ходу теста, в конце теста должен быть пустым"""
+    errors = []
+
+    def _collect(error):
+        errors.append(error)
+
+    page.on("pageerror", _collect)
+    return errors
 
 
 def fill_create_form(users_page: StaffUsersPage, user: dict, email=None, repeat_password=None):
@@ -108,17 +119,36 @@ class TestUsersPage:
             users_page.assert_user_deleted(email)
 
     @pytest.mark.smoke
-    @allure.title("На странице списка не больше 10 пользователей")
+    @allure.title("По умолчанию на странице 10 пользователей")
     def test_default_page_size(self, owner_page):
-        """Размер страницы не превышает значение по умолчанию"""
+        """Размер страницы равен 10, а строк в таблице столько, сколько отдал сервер (не больше total)"""
         users_page = StaffUsersPage(owner_page)
 
-        with allure.step("Открытие списка пользователей"):
-            users_page.open()
+        with allure.step("Открытие списка и чтение ответа сервера"):
+            info = users_page.open_and_get_list_info()
+            assert TOTAL_KEY in info and PER_PAGE_KEY in info, (
+                f"В ответе нет полей «{TOTAL_KEY}» и «{PER_PAGE_KEY}», есть: {list(info)}"
+            )
+            total, per_page = info[TOTAL_KEY], info[PER_PAGE_KEY]
 
-        with allure.step("Проверка количества строк"):
-            rows = users_page.rows_count()
-            assert 1 <= rows <= DEFAULT_PAGE_SIZE, f"На странице {rows} строк"
+        with allure.step(f"Проверка: размер страницы {DEFAULT_PAGE_SIZE}, строк min({total}, {per_page})"):
+            assert per_page == DEFAULT_PAGE_SIZE, f"Размер страницы {per_page}, ожидался {DEFAULT_PAGE_SIZE}"
+            users_page.assert_rows_count(min(total, per_page))
+
+    @pytest.mark.negative
+    @allure.title("Пользователь с уже существующим e-mail не создаётся")
+    def test_duplicate_email(self, owner_page, created_user, test_user):
+        """Повторная регистрация с тем же e-mail отклоняется сервером"""
+        users_page = StaffUsersPage(owner_page)
+
+        with allure.step("Повторное создание пользователя с тем же e-mail"):
+            users_page.open()
+            response = users_page.create_user(
+                "Дубликатов", "Дубль", created_user["email"], test_user["password"]
+            )
+
+        with allure.step("Проверка, что сервер отклонил запрос"):
+            assert not response.ok, f"Дубль e-mail создан: {response.status}"
 
     # ------------------------------------------------------------------
     # Негативные сценарии формы
@@ -131,9 +161,10 @@ class TestUsersPage:
     )
     @allure.title("Невалидный e-mail «{email}» не отправляет форму")
     def test_invalid_email(self, owner_page, test_user, email):
-        """Форма с невалидным e-mail остаётся открытой, запрос регистрации не уходит"""
+        """Форма с невалидным e-mail остаётся открытой, запрос не уходит, JS-ошибок нет"""
         users_page = StaffUsersPage(owner_page)
         requests_sent = track_registration_requests(owner_page)
+        page_errors = track_page_errors(owner_page)
 
         with allure.step(f"Заполнение формы с e-mail «{email}»"):
             fill_create_form(users_page, test_user, email=email)
@@ -141,16 +172,23 @@ class TestUsersPage:
         with allure.step("Нажатие «Создать»"):
             users_page.submit_create_form()
 
-        with allure.step("Проверка: форма открыта, запрос не отправлен"):
+        with allure.step("Проверка: форма открыта, запрос не отправлен, ошибок страницы нет"):
+            allure.attach(
+                str(users_page.email_blocked_by_browser()),
+                name="Форму остановила нативная валидация браузера",
+                attachment_type=allure.attachment_type.TEXT,
+            )
             users_page.assert_form_is_open()
             assert not requests_sent, "Форма с невалидным e-mail ушла на сервер"
+            assert not page_errors, f"JS-ошибки на странице: {page_errors}"
 
     @pytest.mark.negative
     @allure.title("Несовпадающие пароли не отправляют форму")
     def test_passwords_mismatch(self, owner_page, test_user):
-        """Форма с разными паролями остаётся открытой, запрос регистрации не уходит"""
+        """Форма с разными паролями остаётся открытой, запрос не уходит, JS-ошибок нет"""
         users_page = StaffUsersPage(owner_page)
         requests_sent = track_registration_requests(owner_page)
+        page_errors = track_page_errors(owner_page)
 
         with allure.step("Заполнение формы с разными паролями"):
             fill_create_form(users_page, test_user, repeat_password="Other123!")
@@ -158,12 +196,13 @@ class TestUsersPage:
         with allure.step("Нажатие «Создать»"):
             users_page.submit_create_form()
 
-        with allure.step("Проверка: форма открыта, запрос не отправлен"):
+        with allure.step("Проверка: форма открыта, запрос не отправлен, ошибок страницы нет"):
             users_page.assert_form_is_open()
             assert not requests_sent, "Форма с разными паролями ушла на сервер"
+            assert not page_errors, f"JS-ошибки на странице: {page_errors}"
 
     # ------------------------------------------------------------------
-    # Известные дефекты (xfail)
+    # Известные дефекты (xfail), список в README
     # ------------------------------------------------------------------
     @pytest.mark.regression
     @pytest.mark.xfail(reason="BUG: двойной клик отправляет второй запрос",

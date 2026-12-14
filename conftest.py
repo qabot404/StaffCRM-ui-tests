@@ -17,11 +17,12 @@ from utils.data_generator import DataGenerator
 log = logging.getLogger(__name__)
 
 
-@pytest.hookimpl(hookwrapper=True)
+@pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
-    """Запоминаем результат теста, чтобы фикстура page знала, упал ли он"""
-    outcome = yield
-    setattr(item, f"rep_{call.when}", outcome.get_result())
+    """Сохраняет отчёт каждой стадии в тест, чтобы фикстура page могла проверить, упал ли он"""
+    report = yield
+    setattr(item, f"rep_{report.when}", report)
+    return report
 
 
 @pytest.fixture(scope="session")
@@ -34,20 +35,37 @@ def browser():
 
 
 @pytest.fixture
-def page(browser, request):
-    """Чистая вкладка без сессии; при падении теста прикладывает скриншот к отчёту"""
+def page(browser, request, tmp_path):
+    """Чистая вкладка; при падении (в том числе при входе) к отчёту прикладываются скриншот и trace"""
     context = browser.new_context()
+    context.tracing.start(screenshots=True, snapshots=True)
     page = context.new_page()
     yield page
 
-    report = getattr(request.node, "rep_call", None)
-    if report is not None and report.failed:
-        allure.attach(
-            page.screenshot(full_page=True),
-            name="Скриншот при падении",
-            attachment_type=allure.attachment_type.PNG,
-        )
-    context.close()
+    reports = [getattr(request.node, f"rep_{stage}", None) for stage in ("setup", "call")]
+    failed = any(report is not None and report.failed for report in reports)
+
+    if failed:
+        try:
+            allure.attach(
+                page.screenshot(full_page=True),
+                name="Скриншот при падении",
+                attachment_type=allure.attachment_type.PNG,
+            )
+        except Exception:  # упавшая страница не должна ломать teardown
+            log.warning("Не удалось сделать скриншот", exc_info=True)
+
+    try:
+        if failed:
+            trace_path = tmp_path / "trace.zip"
+            context.tracing.stop(path=str(trace_path))
+            allure.attach.file(str(trace_path), name="Playwright trace", extension="zip")
+        else:
+            context.tracing.stop()
+    except Exception:
+        log.warning("Не удалось сохранить trace", exc_info=True)
+    finally:
+        context.close()
 
 
 @pytest.fixture
@@ -80,7 +98,7 @@ def test_user():
 
 
 def delete_user_if_exists(owner_page, email: str):
-    """Удалить пользователя, если он ещё есть"""
+    """Удалить пользователя, если он ещё есть (тест мог удалить его сам)"""
     users_page = StaffUsersPage(owner_page)
     users_page.open()
     if users_page.find_user(email):
@@ -101,6 +119,17 @@ def created_user(owner_page, test_user):
     yield test_user
 
     delete_user_if_exists(owner_page, test_user["email"])
+
+
+@pytest.fixture
+def cleanup_test_user(owner_page, test_user):
+    """Данные пользователя, которого тест мог создать на стенде; после теста он удаляется"""
+    yield test_user
+
+    try:
+        delete_user_if_exists(owner_page, test_user["email"])
+    except Exception:  # уборка не должна ронять тест
+        log.warning("Не удалось удалить пользователя %s", test_user["email"], exc_info=True)
 
 
 @pytest.fixture

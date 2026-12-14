@@ -35,3 +35,12 @@ ADMIN_SECTIONS = {
 # ---------------------------------------------------------------------------
 DEFAULT_PAGE_SIZE = 10
 HR_COLUMN_HEADER = "Управление кандидатами"
+
+# Статусы пользователей (приходят с сервера)
+STATUS_ACTIVE = "Активен"
+STATUS_BLOCKED = "Заблокирован"
+
+# Контракт API списка и поиска пользователей
+USER_SEARCH_API = "/api/v1/user/search"
+TOTAL_KEY = "totalItems"
+PER_PAGE_KEY = "perPage"

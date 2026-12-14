@@ -2,17 +2,26 @@ import re
 
 from playwright.sync_api import Page, expect, TimeoutError as PlaywrightTimeoutError
 
-from constants import ADMIN_PATH, DIRECTORY_PATH, HR_COLUMN_HEADER, LOGIN_PATH, USERS_PATH
+from constants import (
+    ADMIN_PATH,
+    DIRECTORY_PATH,
+    HR_COLUMN_HEADER,
+    LOGIN_PATH,
+    STATUS_ACTIVE,
+    STATUS_BLOCKED,
+    USER_SEARCH_API,
+    USERS_PATH,
+)
 from models.base_page import BasePage
 
 SEARCH_TIMEOUT_MS = 10_000
 ABSENT_CHECK_TIMEOUT_MS = 3_000
 DIALOG_SHOW_TIMEOUT_MS = 3_000
 DIALOG_TIMEOUT_MS = 5_000
-DATE_TYPING_DELAY_MS = 30
+DIRECTORY_LOAD_PAUSE_MS = 1_500
 DELETE_RETRIES = 3
 ACCESS_CHECK_TIMEOUT_MS = 5_000
-DIRECTORY_LOAD_PAUSE_MS = 1_500
+DATE_TYPING_DELAY_MS = 30
 
 
 # ---------------------------------------------------------------------------
@@ -56,7 +65,8 @@ class StaffAdminPage(BasePage):
 
     def assert_access_denied(self):
         """Сотрудник не должен видеть содержимое админки"""
-        section_title = self.page.get_by_text("Пользователи и роли")
+        # .first: если текст встретится дважды, это не должно давать strict-mode ошибку вместо AssertionError
+        section_title = self.page.get_by_text("Пользователи и роли").first
         try:
             # Если раздел всё-таки отрисуется, проверки ниже упадут
             section_title.wait_for(timeout=ACCESS_CHECK_TIMEOUT_MS)
@@ -64,9 +74,31 @@ class StaffAdminPage(BasePage):
             pass
 
         expect(section_title).not_to_be_visible()
-        expect(self.page.get_by_role("button", name="Новый пользователь")).not_to_be_visible()
-        expect(self.page.get_by_role("button", name="Применить")).not_to_be_visible()
+        expect(self.page.get_by_role("button", name="Новый пользователь").first).not_to_be_visible()
+        expect(self.page.get_by_role("button", name="Применить").first).not_to_be_visible()
         expect(self.page.locator("table")).to_have_count(0)
+
+
+# ---------------------------------------------------------------------------
+# Форма пользователя (общая для «Пользователей» и «Партнёров»)
+# ---------------------------------------------------------------------------
+class UserForm:
+    """Поля формы пользователя или администратора партнёра"""
+
+    def __init__(self, action):
+        self.action = action
+        self.last_name_input = "input[name='lastName']"
+        self.first_name_input = "input[name='firstName']"
+        self.email_input = "input[name='email']"
+        self.password_input = "input[name='password']"
+        self.repeat_password_input = "input[name='repeatPassword']"
+
+    def fill(self, last_name, first_name, email, password, repeat_password):
+        self.action.enter_text_to_element(self.last_name_input, last_name)
+        self.action.enter_text_to_element(self.first_name_input, first_name)
+        self.action.enter_text_to_element(self.email_input, email)
+        self.action.enter_text_to_element(self.password_input, password)
+        self.action.enter_text_to_element(self.repeat_password_input, repeat_password)
 
 
 # ---------------------------------------------------------------------------
@@ -79,6 +111,7 @@ class StaffUsersPage(BasePage):
         super().__init__(page)
         self.url = f"{self.home_url}{USERS_PATH}"
         self.users_api = "/api/v1/user"
+        self.form = UserForm(self.action)
 
         # Список
         self.create_user_button = "button:has-text('Новый пользователь')"
@@ -86,22 +119,25 @@ class StaffUsersPage(BasePage):
         self.table_rows = "table tbody tr"
 
         # Форма пользователя
-        self.last_name_input = "input[name='lastName']"
-        self.first_name_input = "input[name='firstName']"
-        self.email_input = "input[name='email']"
-        self.password_input = "input[name='password']"
-        self.repeat_password_input = "input[name='repeatPassword']"
         self.submit_button = ".modal button:has-text('Создать')"
         self.save_button = ".modal button:has-text('Сохранить')"
 
         # Статус, права, удаление
         self.apply_button = "button:has-text('Применить')"
-        self.confirm_button = "button:has-text('Подтвердить')"
 
     # ----- Навигация и вспомогательные методы -----
     def open(self):
         self.open_url(self.url)
         self.action.wait_for_element(self.table_rows)
+
+    def open_and_get_list_info(self) -> dict:
+        """Открыть список и вернуть JSON ответа со списком (там totalItems, perPage и т. п.)"""
+        with self.page.expect_response(
+                lambda r: r.request.method == "GET" and "/api/v1/user/?" in r.url
+        ) as list_response:
+            self.open_url(self.url)
+        self.action.wait_for_element(self.table_rows)
+        return list_response.value.json()
 
     def _row(self, email: str):
         return self.page.locator(self.table_rows, has_text=email).first
@@ -122,11 +158,7 @@ class StaffUsersPage(BasePage):
         self.action.wait_for_element(self.modal)
 
     def fill_user_form(self, last_name, first_name, email, password, repeat_password):
-        self.action.enter_text_to_element(self.last_name_input, last_name)
-        self.action.enter_text_to_element(self.first_name_input, first_name)
-        self.action.enter_text_to_element(self.email_input, email)
-        self.action.enter_text_to_element(self.password_input, password)
-        self.action.enter_text_to_element(self.repeat_password_input, repeat_password)
+        self.form.fill(last_name, first_name, email, password, repeat_password)
 
     def submit_create_form(self):
         """Нажать «Создать» в открытой форме"""
@@ -151,7 +183,7 @@ class StaffUsersPage(BasePage):
 
     def change_first_name(self, email: str, new_name: str):
         self.open_user(email)
-        self.action.enter_text_to_element(self.first_name_input, new_name)
+        self.action.enter_text_to_element(self.form.first_name_input, new_name)
         self.action.click_element(self.save_button)
         self.action.wait_for_element(self.modal, state="hidden")
 
@@ -160,7 +192,7 @@ class StaffUsersPage(BasePage):
         """Выполнить поиск и дождаться ответа сервера"""
         self.action.enter_text_to_element(self.search_input, email)
         with self.page.expect_response(
-                lambda r: r.request.method == "POST" and "/api/v1/user/search" in r.url
+                lambda r: r.request.method == "POST" and USER_SEARCH_API in r.url
         ):
             self._click_search(self.search_input)
 
@@ -182,10 +214,10 @@ class StaffUsersPage(BasePage):
     def block_user(self, email: str):
         """Перевести пользователя из «Активен» в «Заблокирован» (если он активен)"""
         row = self._row(email)
-        if row.get_by_text("Активен", exact=True).count() == 0:
+        if row.get_by_text(STATUS_ACTIVE, exact=True).count() == 0:
             return
-        row.get_by_text("Активен", exact=True).click()
-        self.page.get_by_text("Заблокирован", exact=True).last.click()
+        row.get_by_text(STATUS_ACTIVE, exact=True).click()
+        self.page.get_by_text(STATUS_BLOCKED, exact=True).last.click()
         self._apply()
 
     def _hr_checkbox(self, email: str):
@@ -249,8 +281,8 @@ class StaffUsersPage(BasePage):
         raise AssertionError("Не удалось подтвердить удаление пользователя")
 
     # ----- Проверки -----
-    def rows_count(self) -> int:
-        return self.page.locator(self.table_rows).count()
+    def assert_rows_count(self, expected: int):
+        expect(self.page.locator(self.table_rows)).to_have_count(expected)
 
     def assert_user_in_list(self, email: str):
         expect(self.page.locator(self.table_rows, has_text=email)).to_have_count(1)
@@ -273,10 +305,16 @@ class StaffUsersPage(BasePage):
     def assert_form_is_open(self):
         expect(self.page.locator(self.modal)).to_be_visible()
 
+    def email_blocked_by_browser(self) -> bool:
+        """True, если e-mail не проходит нативную валидацию браузера (форму остановил браузер, а не приложение)"""
+        return self.page.locator(self.form.email_input).evaluate("el => !el.validity.valid")
+
     def assert_password_autocomplete(self):
         """Оба поля пароля имеют autocomplete=new-password"""
-        expect(self.page.locator(self.password_input)).to_have_attribute("autocomplete", "new-password")
-        expect(self.page.locator(self.repeat_password_input)).to_have_attribute(
+        expect(self.page.locator(self.form.password_input)).to_have_attribute(
+            "autocomplete", "new-password"
+        )
+        expect(self.page.locator(self.form.repeat_password_input)).to_have_attribute(
             "autocomplete", "new-password"
         )
 
@@ -290,6 +328,7 @@ class StaffPartnersBlock(BasePage):
     def __init__(self, page: Page):
         super().__init__(page)
         self.url = f"{self.home_url}{USERS_PATH}"
+        self.form = UserForm(self.action)
 
         self.add_partner_button = "button:has-text('Добавить партнера')"
         self.partner_search_input = "input[placeholder='Найти партнера']"
@@ -300,12 +339,6 @@ class StaffPartnersBlock(BasePage):
         self.licenses_input = "input[name='maxLicenses']"
         self.date_from_input = "input[name='startDate']"
         self.date_to_input = "input[name='expirationDate']"
-
-        self.last_name_input = "input[name='lastName']"
-        self.first_name_input = "input[name='firstName']"
-        self.email_input = "input[name='email']"
-        self.password_input = "input[name='password']"
-        self.repeat_password_input = "input[name='repeatPassword']"
 
     # ----- Вспомогательные методы -----
     def open(self):
@@ -328,20 +361,19 @@ class StaffPartnersBlock(BasePage):
             "xpath=ancestor::*[.//button[contains(., 'Настроить')]][1]"
         )
 
-    def _fill_partner_admin(self, admin: dict):
-        """Параметры администратора партнёра"""
-        self.action.enter_text_to_element(self.last_name_input, admin["last_name"])
-        self.action.enter_text_to_element(self.first_name_input, admin["first_name"])
-        self.action.enter_text_to_element(self.email_input, admin["email"])
-        self.action.enter_text_to_element(self.password_input, admin["password"])
-        self.action.enter_text_to_element(self.repeat_password_input, admin["password"])
-
     # ----- Действия -----
-    def create_partner(self, company, licenses, date_from, date_to, admin):
-        """Создать партнёра с администратором и вернуть ответ сервера"""
+    def open_create_form(self):
         self.action.click_element(self.add_partner_button)
         self.action.wait_for_element(self.modal)
 
+    def type_licenses(self, value: str):
+        """Ввести значение в поле лицензий по символам, как с клавиатуры"""
+        field = self.page.locator(self.licenses_input)
+        field.click()
+        field.press_sequentially(value)
+
+    def fill_partner_form(self, company, licenses, date_from, date_to, admin):
+        """Заполнить форму партнёра вместе с администратором (без отправки)"""
         self.action.enter_text_to_element(self.company_input, company)
         self.action.enter_text_to_element(self.licenses_input, str(licenses))
         self._set_period(date_from, date_to)
@@ -349,10 +381,19 @@ class StaffPartnersBlock(BasePage):
         # Обязательно выбрать хотя бы один раздел, иначе форма не отправляется
         self.page.get_by_text("Работа с персоналом", exact=True).click()
 
-        self._fill_partner_admin(admin)
+        self.form.fill(
+            admin["last_name"], admin["first_name"], admin["email"], admin["password"], admin["password"]
+        )
 
+    def submit_partner_form(self):
+        self.action.click_element(self.partner_submit_button)
+
+    def create_partner(self, company, licenses, date_from, date_to, admin):
+        """Создать партнёра с администратором и вернуть ответ сервера"""
+        self.open_create_form()
+        self.fill_partner_form(company, licenses, date_from, date_to, admin)
         with self.page.expect_response("**/api/v1/user/partner") as response_info:
-            self.action.click_element(self.partner_submit_button)
+            self.submit_partner_form()
         return response_info.value
 
     def search_partner(self, company: str):
@@ -373,6 +414,12 @@ class StaffPartnersBlock(BasePage):
         self.action.wait_for_element(self.modal, state="hidden")
 
     # ----- Проверки -----
+    def assert_form_is_open(self):
+        expect(self.page.locator(self.modal)).to_be_visible()
+
+    def assert_licenses_input_not_negative(self):
+        expect(self.page.locator(self.licenses_input)).not_to_have_value(re.compile(r"^-"))
+
     def assert_partner_in_list(self, company: str):
         expect(self.page.get_by_text(company, exact=True)).to_have_count(1)
 
@@ -394,7 +441,6 @@ class StaffDirectoryPage(BasePage):
 
         self.customer_name_input = "input[placeholder='Введите наименование']"
         self.add_customer_button = "button:has-text('Добавить')"
-        self.close_button = "button:has-text('Закрыть')"
         self.customer_icons = "[role=dialog] svg.bin"
         self.rename_input = "[role=dialog] input:not([placeholder])"
 
