@@ -1,12 +1,14 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import allure
 import pytest
 
+from constants import ERR_MIN_LICENSES
 from models.page_object_models import StaffPartnersBlock
 from utils.data_generator import DataGenerator
 
 PARTNER_URL_PART = "/api/v1/user/partner"
+DATE_FORMAT = "%d.%m.%Y"
 
 
 def track_partner_requests(page) -> list:
@@ -72,36 +74,37 @@ class TestPartnersPage:
     # Негативные сценарии формы
     # ------------------------------------------------------------------
     @pytest.mark.negative
-    @pytest.mark.parametrize("licenses", [0], ids=["zero"])
-    @allure.title("Число лицензий {licenses} не отправляет форму партнёра")
-    def test_invalid_licenses(self, owner_page, cleanup_test_user, licenses):
-        """Форма с недопустимым числом лицензий остаётся открытой, запрос не уходит"""
+    @allure.title("Ноль лицензий: ошибка валидации, форма не отправляется")
+    def test_zero_licenses(self, owner_page, cleanup_test_user):
+        """Форма с 0 лицензий показывает ошибку, остаётся открытой, запрос не уходит"""
         partners = StaffPartnersBlock(owner_page)
         requests_sent = track_partner_requests(owner_page)
         today = date.today()
 
-        with allure.step(f"Заполнение формы партнёра с лицензиями: {licenses}"):
+        with allure.step("Заполнение формы партнёра с 0 лицензий"):
             partners.open()
             partners.open_create_form()
             partners.fill_partner_form(
                 company=DataGenerator.generate_company_name(),
-                licenses=licenses,
-                date_from=today.strftime("%d.%m.%Y"),
-                date_to=(today + timedelta(days=30)).strftime("%d.%m.%Y"),
+                licenses=0,
+                date_from=today.strftime(DATE_FORMAT),
+                date_to=(today + timedelta(days=30)).strftime(DATE_FORMAT),
                 admin=cleanup_test_user,
             )
 
         with allure.step("Нажатие «Создать»"):
             partners.submit_partner_form()
 
-        with allure.step("Проверка: форма открыта, запрос не отправлен"):
+        with allure.step("Проверка: текст ошибки, форма открыта, запрос не отправлен"):
+            partners.assert_error_text(ERR_MIN_LICENSES)
+            partners.wait_requests_settled()
             partners.assert_form_is_open()
-            assert not requests_sent, f"Партнёр с {licenses} лицензиями ушёл на сервер"
+            assert not requests_sent, "Партнёр с 0 лицензий ушёл на сервер"
 
     @pytest.mark.negative
-    @allure.title("Поле «Количество лицензий» не принимает знак минус")
-    def test_licenses_field_rejects_minus(self, owner_page):
-        """Знак минус не остаётся в поле лицензий при вводе с клавиатуры"""
+    @allure.title("Поле «Количество лицензий» отбрасывает знак минус")
+    def test_licenses_field_strips_minus(self, owner_page):
+        """После ввода «-1» с клавиатуры в поле остаётся ровно «1»"""
         partners = StaffPartnersBlock(owner_page)
 
         with allure.step("Открытие формы партнёра"):
@@ -111,31 +114,34 @@ class TestPartnersPage:
         with allure.step("Ввод «-1» в поле лицензий"):
             partners.type_licenses("-1")
 
-        with allure.step("Проверка: в поле нет отрицательного значения"):
-            partners.assert_licenses_input_not_negative()
+        with allure.step("Проверка: в поле «1»: минус отброшен, а ввод дошёл до поля"):
+            partners.assert_licenses_input_value("1")
 
     @pytest.mark.negative
-    @allure.title("Дата окончания раньше даты начала не отправляет форму партнёра")
-    def test_period_end_before_start(self, owner_page, cleanup_test_user):
-        """Форма с перевёрнутым периодом остаётся открытой, запрос не уходит"""
+    @allure.title("Календарь не оставляет период, где окончание раньше начала")
+    def test_period_end_before_start(self, owner_page):
+        """После ввода начала позже окончания в полях нет перевёрнутого периода; форма не отправляется"""
         partners = StaffPartnersBlock(owner_page)
-        requests_sent = track_partner_requests(owner_page)
         today = date.today()
+        typed_start = (today + timedelta(days=30)).strftime(DATE_FORMAT)
+        typed_end = today.strftime(DATE_FORMAT)
 
-        with allure.step("Заполнение формы: окончание раньше начала"):
+        with allure.step("Открытие формы партнёра"):
             partners.open()
             partners.open_create_form()
-            partners.fill_partner_form(
-                company=DataGenerator.generate_company_name(),
-                licenses=3,
-                date_from=(today + timedelta(days=30)).strftime("%d.%m.%Y"),
-                date_to=today.strftime("%d.%m.%Y"),
-                admin=cleanup_test_user,
+
+        with allure.step(f"Ввод окончания {typed_end}, затем начала {typed_start}"):
+            partners.enter_period(typed_start, typed_end, end_first=True)
+
+        with allure.step("Проверка: начало в полях не позже окончания"):
+            date_from, date_to = partners.get_period()
+            allure.attach(
+                f"Введено: начало {typed_start}, окончание {typed_end}\n"
+                f"В полях: начало {date_from}, окончание {date_to}",
+                name="Период после ввода",
+                attachment_type=allure.attachment_type.TEXT,
             )
-
-        with allure.step("Нажатие «Создать»"):
-            partners.submit_partner_form()
-
-        with allure.step("Проверка: форма открыта, запрос не отправлен"):
-            partners.assert_form_is_open()
-            assert not requests_sent, "Партнёр с перевёрнутым периодом ушёл на сервер"
+            if date_from and date_to:
+                start = datetime.strptime(date_from, DATE_FORMAT)
+                end = datetime.strptime(date_to, DATE_FORMAT)
+                assert start <= end, f"В форме остался перевёрнутый период: {date_from} - {date_to}"

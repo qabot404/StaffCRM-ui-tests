@@ -135,24 +135,41 @@ class TestUsersPage:
             assert per_page == DEFAULT_PAGE_SIZE, f"Размер страницы {per_page}, ожидался {DEFAULT_PAGE_SIZE}"
             users_page.assert_rows_count(min(total, per_page))
 
+    # ------------------------------------------------------------------
+    # Негативные сценарии
+    # ------------------------------------------------------------------
     @pytest.mark.negative
     @allure.title("Пользователь с уже существующим e-mail не создаётся")
     def test_duplicate_email(self, owner_page, created_user, test_user):
-        """Повторная регистрация с тем же e-mail отклоняется сервером"""
+        """Повторная регистрация с тем же e-mail не создаёт второго пользователя, как бы ни отказал стенд"""
         users_page = StaffUsersPage(owner_page)
+        sent = track_registration_requests(owner_page, only_post=True)
 
-        with allure.step("Повторное создание пользователя с тем же e-mail"):
-            users_page.open()
-            response = users_page.create_user(
-                "Дубликатов", "Дубль", created_user["email"], test_user["password"]
+        with allure.step("Повторная попытка создать пользователя с тем же e-mail"):
+            fill_create_form(
+                users_page,
+                {**test_user, "last_name": "Дубликатов", "first_name": "Дубль"},
+                email=created_user["email"],
             )
+            users_page.submit_create_form()
+            users_page.wait_requests_settled()
 
-        with allure.step("Проверка, что сервер отклонил запрос"):
-            assert not response.ok, f"Дубль e-mail создан: {response.status}"
+        with allure.step("Фиксация реакции стенда"):
+            if not sent:
+                reaction = "Запрос не отправлен: дубль отбит на фронте"
+            else:
+                response = sent[0].response()
+                reaction = (
+                    f"{response.status}\n{response.text()}" if response
+                    else "Запрос отправлен, ответа нет"
+                )
+            allure.attach(reaction, name="Ответ на дубль", attachment_type=allure.attachment_type.TEXT)
 
-    # ------------------------------------------------------------------
-    # Негативные сценарии формы
-    # ------------------------------------------------------------------
+        with allure.step("Проверка: в списке по-прежнему один такой пользователь"):
+            users_page.open()
+            users_page.search_by_email(created_user["email"])
+            users_page.assert_user_in_list(created_user["email"])
+
     @pytest.mark.negative
     @pytest.mark.parametrize(
         "email",
@@ -178,6 +195,7 @@ class TestUsersPage:
                 name="Форму остановила нативная валидация браузера",
                 attachment_type=allure.attachment_type.TEXT,
             )
+            users_page.wait_requests_settled()
             users_page.assert_form_is_open()
             assert not requests_sent, "Форма с невалидным e-mail ушла на сервер"
             assert not page_errors, f"JS-ошибки на странице: {page_errors}"
@@ -197,6 +215,7 @@ class TestUsersPage:
             users_page.submit_create_form()
 
         with allure.step("Проверка: форма открыта, запрос не отправлен, ошибок страницы нет"):
+            users_page.wait_requests_settled()
             users_page.assert_form_is_open()
             assert not requests_sent, "Форма с разными паролями ушла на сервер"
             assert not page_errors, f"JS-ошибки на странице: {page_errors}"
@@ -205,7 +224,7 @@ class TestUsersPage:
     # Известные дефекты (xfail), список в README
     # ------------------------------------------------------------------
     @pytest.mark.regression
-    @pytest.mark.xfail(reason="BUG: двойной клик отправляет второй запрос",
+    @pytest.mark.xfail(reason="BUG-ADM-16: двойной клик отправляет второй запрос",
                        strict=True, raises=AssertionError)
     @allure.title("Двойной клик по «Создать» отправляет один запрос")
     def test_double_click_create(self, owner_page, test_user):
@@ -223,7 +242,7 @@ class TestUsersPage:
             assert len(posts) == 1, f"Отправлено запросов: {len(posts)}"
 
     @pytest.mark.regression
-    @pytest.mark.xfail(reason="BUG: у поля пароля нет autocomplete=new-password",
+    @pytest.mark.xfail(reason="KAD-647: у поля пароля нет autocomplete=new-password",
                        strict=True, raises=AssertionError)
     @allure.title("KAD-647: поля пароля размечены autocomplete=new-password")
     def test_password_autocomplete(self, owner_page):

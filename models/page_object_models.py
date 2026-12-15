@@ -15,13 +15,13 @@ from constants import (
 from models.base_page import BasePage
 
 SEARCH_TIMEOUT_MS = 10_000
-ABSENT_CHECK_TIMEOUT_MS = 3_000
 DIALOG_SHOW_TIMEOUT_MS = 3_000
 DIALOG_TIMEOUT_MS = 5_000
 DIRECTORY_LOAD_PAUSE_MS = 1_500
 DELETE_RETRIES = 3
 ACCESS_CHECK_TIMEOUT_MS = 5_000
 DATE_TYPING_DELAY_MS = 30
+PARTNER_API = "/api/v1/user/partner"
 
 
 # ---------------------------------------------------------------------------
@@ -189,12 +189,13 @@ class StaffUsersPage(BasePage):
 
     # ----- Поиск -----
     def _search(self, email: str):
-        """Выполнить поиск и дождаться ответа сервера"""
+        """Выполнить поиск, дождаться ответа сервера и вернуть его"""
         self.action.enter_text_to_element(self.search_input, email)
         with self.page.expect_response(
                 lambda r: r.request.method == "POST" and USER_SEARCH_API in r.url
-        ):
+        ) as response_info:
             self._click_search(self.search_input)
+        return response_info.value
 
     def search_by_email(self, email: str):
         """Найти пользователя по email; если строки нет, тест падает по таймауту"""
@@ -202,13 +203,9 @@ class StaffUsersPage(BasePage):
         expect(self._row(email)).to_be_visible(timeout=SEARCH_TIMEOUT_MS)
 
     def find_user(self, email: str) -> bool:
-        """Вернуть True, если поиск находит пользователя по email"""
-        self._search(email)
-        try:
-            expect(self._row(email)).to_be_visible(timeout=ABSENT_CHECK_TIMEOUT_MS)
-        except AssertionError:
-            return False
-        return True
+        """True, если сервер вернул пользователя с точно таким e-mail: без ожидания таймаута при промахе"""
+        users = self._search(email).json().get("users", [])
+        return any(user.get("email") == email for user in users)
 
     # ----- Статус и права -----
     def block_user(self, email: str):
@@ -302,9 +299,6 @@ class StaffUsersPage(BasePage):
         self.search_by_email(email)
         self._expect_checked(self._hr_checkbox(email), enabled)
 
-    def assert_form_is_open(self):
-        expect(self.page.locator(self.modal)).to_be_visible()
-
     def email_blocked_by_browser(self) -> bool:
         """True, если e-mail не проходит нативную валидацию браузера (форму остановил браузер, а не приложение)"""
         return self.page.locator(self.form.email_input).evaluate("el => !el.validity.valid")
@@ -345,16 +339,22 @@ class StaffPartnersBlock(BasePage):
         self.open_url(self.url)
         self.action.wait_for_element(self.add_partner_button)
 
-    def _set_date(self, locator: str, value: str):
+    def _set_date(self, locator: str, value: str, delay: int = DATE_TYPING_DELAY_MS):
         """Ввести дату в календарное поле посимвольно и закрыть календарь"""
         field = self.page.locator(locator)
         field.click()
-        field.press_sequentially(value, delay=DATE_TYPING_DELAY_MS)
+        field.press_sequentially(value, delay=delay)
         self.page.keyboard.press("Escape")
 
-    def _set_period(self, date_from: str, date_to: str):
-        self._set_date(self.date_from_input, date_from)
-        self._set_date(self.date_to_input, date_to)
+    def _set_period(self, date_from: str, date_to: str, end_first: bool = False,
+                    delay: int = DATE_TYPING_DELAY_MS):
+        """Ввести период; end_first=True: сначала дата окончания, потом начала"""
+        if end_first:
+            self._set_date(self.date_to_input, date_to, delay)
+            self._set_date(self.date_from_input, date_from, delay)
+        else:
+            self._set_date(self.date_from_input, date_from, delay)
+            self._set_date(self.date_to_input, date_to, delay)
 
     def _partner_row(self, company: str):
         return self.page.get_by_text(company, exact=True).locator(
@@ -372,11 +372,16 @@ class StaffPartnersBlock(BasePage):
         field.click()
         field.press_sequentially(value)
 
-    def fill_partner_form(self, company, licenses, date_from, date_to, admin):
+    def enter_period(self, date_from: str, date_to: str, end_first: bool = False,
+                     delay: int = DATE_TYPING_DELAY_MS):
+        """Ввести период в форму (без отправки)"""
+        self._set_period(date_from, date_to, end_first=end_first, delay=delay)
+
+    def fill_partner_form(self, company, licenses, date_from, date_to, admin, end_first=False):
         """Заполнить форму партнёра вместе с администратором (без отправки)"""
         self.action.enter_text_to_element(self.company_input, company)
         self.action.enter_text_to_element(self.licenses_input, str(licenses))
-        self._set_period(date_from, date_to)
+        self._set_period(date_from, date_to, end_first=end_first)
 
         # Обязательно выбрать хотя бы один раздел, иначе форма не отправляется
         self.page.get_by_text("Работа с персоналом", exact=True).click()
@@ -408,17 +413,34 @@ class StaffPartnersBlock(BasePage):
         self.page.locator(self.modal).locator(self.licenses_input).fill(str(licenses))
         self._set_period(date_from, date_to)
 
-        with self.page.expect_response(lambda r: r.request.method in ("PUT", "PATCH", "POST")) as info:
+        with self.page.expect_response(
+                lambda r: r.request.method in ("PUT", "PATCH", "POST") and PARTNER_API in r.url
+        ) as info:
             self.action.click_element(self.save_button)
         assert info.value.ok, f"Лицензии не сохранены: {info.value.status}"
         self.action.wait_for_element(self.modal, state="hidden")
 
-    # ----- Проверки -----
-    def assert_form_is_open(self):
-        expect(self.page.locator(self.modal)).to_be_visible()
+    def get_period(self) -> tuple[str, str]:
+        """Текущие значения полей периода: календарь мог поправить введённые даты"""
+        return (
+            self.page.locator(self.date_from_input).input_value(),
+            self.page.locator(self.date_to_input).input_value(),
+        )
 
-    def assert_licenses_input_not_negative(self):
-        expect(self.page.locator(self.licenses_input)).not_to_have_value(re.compile(r"^-"))
+    # ----- Проверки -----
+    def assert_licenses_input_value(self, expected: str):
+        expect(self.page.locator(self.licenses_input)).to_have_value(expected)
+
+    def assert_error_text(self, text: str):
+        """Текст ошибки виден; при провале в сообщение попадает весь текст формы"""
+        try:
+            expect(self.page.get_by_text(text).first).to_be_visible()
+        except AssertionError as error:
+            try:
+                form_text = self.page.locator(self.modal).inner_text(timeout=1_000)
+            except PlaywrightTimeoutError:
+                form_text = "<форма не открыта>"
+            raise AssertionError(f"{error}\nТекст формы:\n{form_text}") from None
 
     def assert_partner_in_list(self, company: str):
         expect(self.page.get_by_text(company, exact=True)).to_have_count(1)

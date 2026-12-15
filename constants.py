@@ -44,3 +44,6 @@ STATUS_BLOCKED = "Заблокирован"
 USER_SEARCH_API = "/api/v1/user/search"
 TOTAL_KEY = "totalItems"
 PER_PAGE_KEY = "perPage"
+
+# Тексты ошибок валидации формы партнёра (из фронтенд-бандла)
+ERR_MIN_LICENSES = "Минимальное количество лицензий 1"
