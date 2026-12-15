@@ -4,7 +4,7 @@ from playwright.sync_api import expect, TimeoutError as PlaywrightTimeoutError
 from constants import BASE_URL
 from models.page_action import PageAction
 
-# Окно, в котором мог бы уйти запоздавший запрос; для проверок «запрос не отправлен»
+# Окно, в котором мог бы уйти запоздавший запрос; для проверок «запрос не отправлен» без него не обойтись
 REQUEST_SETTLE_MS = 1_000
 
 
@@ -45,18 +45,18 @@ class BasePage:
         Дать запоздавшему запросу время уйти, чтобы проверка «запрос не отправлен» его не пропустила.
         Отсутствие события дождаться нельзя, поэтому окно ограничено константой REQUEST_SETTLE_MS.
         """
-        self.page.evaluate(
-            "() => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)))"
-        )
         self.page.wait_for_timeout(REQUEST_SETTLE_MS)
+
+    def form_text(self) -> str:
+        """Текст открытой формы; если форма закрыта, заглушка"""
+        try:
+            return self.page.locator(self.modal).inner_text(timeout=1_000)
+        except PlaywrightTimeoutError:
+            return "<форма не открыта>"
 
     def attach_form_text(self):
         """Прикрепить к отчёту текст открытой формы: видно, что именно показал интерфейс"""
-        try:
-            text = self.page.locator(self.modal).inner_text(timeout=1_000)
-        except PlaywrightTimeoutError:
-            text = "<форма не открыта>"
-        allure.attach(text, name="Текст формы", attachment_type=allure.attachment_type.TEXT)
+        allure.attach(self.form_text(), name="Текст формы", attachment_type=allure.attachment_type.TEXT)
 
     # ----- Отчётность -----
     def make_screenshot_and_attach_to_allure(self):

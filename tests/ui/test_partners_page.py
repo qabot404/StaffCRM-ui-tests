@@ -3,11 +3,10 @@ from datetime import date, datetime, timedelta
 import allure
 import pytest
 
-from constants import ERR_MIN_LICENSES
+from constants import ERR_MIN_LICENSES, PARTNER_API, ERR_REQUIRED_FIELD
 from models.page_object_models import StaffPartnersBlock
 from utils.data_generator import DataGenerator
 
-PARTNER_URL_PART = "/api/v1/user/partner"
 DATE_FORMAT = "%d.%m.%Y"
 
 
@@ -16,7 +15,7 @@ def track_partner_requests(page) -> list:
     sent = []
 
     def _collect(request):
-        if PARTNER_URL_PART in request.url and request.method == "POST":
+        if PARTNER_API in request.url and request.method == "POST":
             sent.append(request)
 
     page.on("request", _collect)
@@ -120,7 +119,7 @@ class TestPartnersPage:
     @pytest.mark.negative
     @allure.title("Календарь не оставляет период, где окончание раньше начала")
     def test_period_end_before_start(self, owner_page):
-        """После ввода начала позже окончания в полях нет перевёрнутого периода; форма не отправляется"""
+        """Если начало введено позже окончания, в полях остаётся не перевёрнутый период"""
         partners = StaffPartnersBlock(owner_page)
         today = date.today()
         typed_start = (today + timedelta(days=30)).strftime(DATE_FORMAT)
@@ -133,7 +132,7 @@ class TestPartnersPage:
         with allure.step(f"Ввод окончания {typed_end}, затем начала {typed_start}"):
             partners.enter_period(typed_start, typed_end, end_first=True)
 
-        with allure.step("Проверка: начало в полях не позже окончания"):
+        with allure.step("Проверка: оба поля заполнены, начало не позже окончания"):
             date_from, date_to = partners.get_period()
             allure.attach(
                 f"Введено: начало {typed_start}, окончание {typed_end}\n"
@@ -141,7 +140,48 @@ class TestPartnersPage:
                 name="Период после ввода",
                 attachment_type=allure.attachment_type.TEXT,
             )
-            if date_from and date_to:
-                start = datetime.strptime(date_from, DATE_FORMAT)
-                end = datetime.strptime(date_to, DATE_FORMAT)
-                assert start <= end, f"В форме остался перевёрнутый период: {date_from} - {date_to}"
+            assert date_from and date_to, f"Календарь не принял ввод: «{date_from}» - «{date_to}»"
+            start = datetime.strptime(date_from, DATE_FORMAT)
+            end = datetime.strptime(date_to, DATE_FORMAT)
+            assert start <= end, f"В форме остался перевёрнутый период: {date_from} - {date_to}"
+
+    @pytest.mark.negative
+    @allure.title("Окончание раньше начала не принимается: поле пустое, форма не отправляется")
+    def test_period_end_earlier_than_start_rejected(self, owner_page, cleanup_test_user):
+        """Календарь не принимает окончание раньше начала: поле остаётся пустым, форма не уходит"""
+        partners = StaffPartnersBlock(owner_page)
+        requests_sent = track_partner_requests(owner_page)
+        today = date.today()
+        typed_start = (today + timedelta(days=30)).strftime(DATE_FORMAT)
+        typed_end = today.strftime(DATE_FORMAT)
+
+        with allure.step(f"Ввод начала {typed_start}, затем окончания {typed_end}"):
+            partners.open()
+            partners.open_create_form()
+            partners.fill_partner_form(
+                company=DataGenerator.generate_company_name(),
+                licenses=3,
+                date_from=typed_start,
+                date_to=typed_end,
+                admin=cleanup_test_user,
+            )
+
+        with allure.step("Проверка: начало принято, окончание не принято"):
+            date_from, date_to = partners.get_period()
+            allure.attach(
+                f"Введено: начало {typed_start}, окончание {typed_end}\n"
+                f"В полях: начало «{date_from}», окончание «{date_to}»",
+                name="Период после ввода",
+                attachment_type=allure.attachment_type.TEXT,
+            )
+            assert date_from == typed_start, f"Начало не принято: «{date_from}»"
+            assert date_to == "", f"Окончание раньше начала осталось в поле: «{date_to}»"
+
+        with allure.step("Нажатие «Создать»"):
+            partners.submit_partner_form()
+
+        with allure.step("Проверка: ошибка обязательного поля, форма открыта, запрос не отправлен"):
+            partners.assert_error_text(ERR_REQUIRED_FIELD)
+            partners.wait_requests_settled()
+            partners.assert_form_is_open()
+            assert not requests_sent, "Партнёр с пустым окончанием периода ушёл на сервер"

@@ -105,6 +105,16 @@ def delete_user_if_exists(owner_page, email: str):
         users_page.delete_user(email)
 
 
+def assert_cleanup_possible(owner_page, email: str):
+    """
+    Предохранитель уборки: только что созданный пользователь обязан находиться через find_user.
+    Иначе delete_user_if_exists молча ничего не удалит, а тесты останутся зелёными.
+    """
+    users_page = StaffUsersPage(owner_page)
+    users_page.open()
+    users_page.assert_user_findable(email)
+
+
 @pytest.fixture
 def created_user(owner_page, test_user):
     """Пользователь, созданный через UI; удаляется после теста, если тест не удалил его сам"""
@@ -115,6 +125,7 @@ def created_user(owner_page, test_user):
         test_user["email"], test_user["password"],
     )
     assert response.status == 200, f"Пользователь не создан: {response.status}"
+    assert_cleanup_possible(owner_page, test_user["email"])
 
     yield test_user
 
@@ -158,9 +169,9 @@ def created_partner(owner_page, test_user):
     }
 
     try:
-        delete_user_if_exists(owner_page, test_user["email"])
+        StaffPartnersBlock(owner_page).delete_partner_admin(company, test_user["email"])
     except Exception:  # уборка не должна ронять тест
-        log.warning("Не удалось удалить администратора партнёра", exc_info=True)
+        log.warning("Не удалось удалить администратора партнёра %s", test_user["email"], exc_info=True)
 
 
 @pytest.fixture

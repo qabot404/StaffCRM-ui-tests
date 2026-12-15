@@ -7,9 +7,12 @@ from constants import (
     DIRECTORY_PATH,
     HR_COLUMN_HEADER,
     LOGIN_PATH,
+    PARTNER_API,
     STATUS_ACTIVE,
     STATUS_BLOCKED,
+    USER_EMAIL_KEYS,
     USER_SEARCH_API,
+    USERS_KEY,
     USERS_PATH,
 )
 from models.base_page import BasePage
@@ -21,7 +24,7 @@ DIRECTORY_LOAD_PAUSE_MS = 1_500
 DELETE_RETRIES = 3
 ACCESS_CHECK_TIMEOUT_MS = 5_000
 DATE_TYPING_DELAY_MS = 30
-PARTNER_API = "/api/v1/user/partner"
+ERROR_BODY_LIMIT = 1_500
 
 
 # ---------------------------------------------------------------------------
@@ -202,10 +205,27 @@ class StaffUsersPage(BasePage):
         self._search(email)
         expect(self._row(email)).to_be_visible(timeout=SEARCH_TIMEOUT_MS)
 
+    @staticmethod
+    def _response_has_user(response, email: str) -> bool:
+        """True, если в ответе поиска есть пользователь с точно таким e-mail"""
+        users = response.json().get(USERS_KEY, [])
+        return any(user.get(key) == email for user in users for key in USER_EMAIL_KEYS)
+
     def find_user(self, email: str) -> bool:
-        """True, если сервер вернул пользователя с точно таким e-mail: без ожидания таймаута при промахе"""
-        users = self._search(email).json().get("users", [])
-        return any(user.get("email") == email for user in users)
+        """
+        True, если сервер вернул пользователя с точно таким e-mail: без ожидания таймаута при промахе.
+        В сыром ответе API e-mail лежит в поле userEmail (фронт сам мапит его в email), поэтому сверяем оба ключа.
+        """
+        return self._response_has_user(self._search(email), email)
+
+    def assert_user_findable(self, email: str):
+        """Предохранитель уборки: если пользователь не находится, delete_user_if_exists молча ничего не удалит"""
+        response = self._search(email)
+        assert self._response_has_user(response, email), (
+            f"Пользователь {email} не находится через find_user: уборка за ним не сработает "
+            f"(ключи {USER_EMAIL_KEYS}).\n"
+            f"Ответ поиска ({response.status}): {response.text()[:ERROR_BODY_LIMIT]}"
+        )
 
     # ----- Статус и права -----
     def block_user(self, email: str):
@@ -397,7 +417,7 @@ class StaffPartnersBlock(BasePage):
         """Создать партнёра с администратором и вернуть ответ сервера"""
         self.open_create_form()
         self.fill_partner_form(company, licenses, date_from, date_to, admin)
-        with self.page.expect_response("**/api/v1/user/partner") as response_info:
+        with self.page.expect_response(f"**{PARTNER_API}") as response_info:
             self.submit_partner_form()
         return response_info.value
 
@@ -427,6 +447,83 @@ class StaffPartnersBlock(BasePage):
             self.page.locator(self.date_to_input).input_value(),
         )
 
+    # ----- Администратор партнёра -----
+    def _partner_user_row(self, email: str):
+        return self.page.locator("table tbody tr", has_text=email).first
+
+    def _expand_partner(self, company: str, email: str):
+        """Раскрыть партнёра (стрелка справа в строке), если список пользователей ещё не виден"""
+        row = self._partner_user_row(email)
+        try:
+            row.wait_for(timeout=DIALOG_SHOW_TIMEOUT_MS)
+        except PlaywrightTimeoutError:
+            self._partner_row(company).get_by_role("button").last.click()
+        expect(row).to_be_visible(timeout=SEARCH_TIMEOUT_MS)
+
+    def _apply_partner_changes(self, company: str, method: str):
+        """
+        Нажать «Применить» в строке партнёра (на странице есть и другая кнопка «Применить», из блока
+        «Пользователи») и вернуть ответ сервера на запрос с указанным методом
+        """
+        seen = []
+
+        def on_request(request):
+            if request.method != "GET":
+                seen.append(f"{request.method} {request.url}")
+
+        self.page.on("request", on_request)
+        try:
+            with self.page.expect_response(
+                    lambda r: r.request.method == method and "/api/" in r.url,
+                    timeout=SEARCH_TIMEOUT_MS,
+            ) as response_info:
+                self._partner_row(company).get_by_role("button", name="Применить").click()
+        except PlaywrightTimeoutError:
+            raise AssertionError(
+                f"После «Применить» нет запроса {method}. Отправленные не-GET запросы: {seen}"
+            ) from None
+        finally:
+            self.page.remove_listener("request", on_request)
+        return response_info.value
+
+    def _block_partner_admin(self, company: str, email: str):
+        """Перевести администратора из «Активен» в «Заблокирован» (активного удалить нельзя)"""
+        row = self._partner_user_row(email)
+        if row.get_by_text(STATUS_ACTIVE, exact=True).count() == 0:
+            return
+        row.get_by_text(STATUS_ACTIVE, exact=True).click()
+        self.page.get_by_text(STATUS_BLOCKED, exact=True).last.click()
+        response = self._apply_partner_changes(company, "PATCH")
+        assert response.ok, f"Администратор не заблокирован: {response.status}"
+
+    def delete_partner_admin(self, company: str, email: str):
+        """Удалить администратора партнёра: блокировка, корзина, «Подтвердить», «Применить»"""
+        self.open()
+        self.search_partner(company)
+        self._expand_partner(company, email)
+        self._block_partner_admin(company, email)
+
+        dialog = self.page.locator("div[role='dialog']").first
+        for _ in range(DELETE_RETRIES):
+            self.open()
+            self.search_partner(company)
+            self._expand_partner(company, email)
+            self._partner_user_row(email).locator("input[type='checkbox']").last.click()
+            try:
+                expect(dialog).to_be_visible(timeout=DIALOG_SHOW_TIMEOUT_MS)
+                dialog.get_by_role("button", name="Подтвердить").click(timeout=DIALOG_TIMEOUT_MS)
+                expect(dialog).to_be_hidden(timeout=DIALOG_TIMEOUT_MS)
+                break
+            except (PlaywrightTimeoutError, AssertionError):
+                continue
+        else:
+            raise AssertionError("Не удалось подтвердить удаление администратора партнёра")
+
+        response = self._apply_partner_changes(company, "DELETE")
+        assert response.status == 204, (
+            f"Администратор не удалён: {response.status} {response.text()}"
+        )
+
     # ----- Проверки -----
     def assert_licenses_input_value(self, expected: str):
         expect(self.page.locator(self.licenses_input)).to_have_value(expected)
@@ -436,11 +533,7 @@ class StaffPartnersBlock(BasePage):
         try:
             expect(self.page.get_by_text(text).first).to_be_visible()
         except AssertionError as error:
-            try:
-                form_text = self.page.locator(self.modal).inner_text(timeout=1_000)
-            except PlaywrightTimeoutError:
-                form_text = "<форма не открыта>"
-            raise AssertionError(f"{error}\nТекст формы:\n{form_text}") from None
+            raise AssertionError(f"{error}\nТекст формы:\n{self.form_text()}") from None
 
     def assert_partner_in_list(self, company: str):
         expect(self.page.get_by_text(company, exact=True)).to_have_count(1)

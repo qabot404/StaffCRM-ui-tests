@@ -44,6 +44,14 @@ STATUS_BLOCKED = "Заблокирован"
 USER_SEARCH_API = "/api/v1/user/search"
 TOTAL_KEY = "totalItems"
 PER_PAGE_KEY = "perPage"
+USERS_KEY = "users"
+# В сыром ответе API e-mail приходит как userEmail (фронт сам мапит его в email); email оставлен на случай смены контракта
+USER_EMAIL_KEYS = ("userEmail", "email")
+
+# Контракт API партнёров
+PARTNER_API = "/api/v1/user/partner"
 
 # Тексты ошибок валидации формы партнёра (из фронтенд-бандла)
 ERR_MIN_LICENSES = "Минимальное количество лицензий 1"
+ERR_PERIOD_ORDER = "Дата окончания периода не может быть раньше даты начала периода"
+ERR_REQUIRED_FIELD = "Заполните обязательное поле"

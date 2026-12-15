@@ -195,6 +195,7 @@ class TestUsersPage:
                 name="Форму остановила нативная валидация браузера",
                 attachment_type=allure.attachment_type.TEXT,
             )
+            users_page.attach_form_text()
             users_page.wait_requests_settled()
             users_page.assert_form_is_open()
             assert not requests_sent, "Форма с невалидным e-mail ушла на сервер"
@@ -215,6 +216,7 @@ class TestUsersPage:
             users_page.submit_create_form()
 
         with allure.step("Проверка: форма открыта, запрос не отправлен, ошибок страницы нет"):
+            users_page.attach_form_text()
             users_page.wait_requests_settled()
             users_page.assert_form_is_open()
             assert not requests_sent, "Форма с разными паролями ушла на сервер"
