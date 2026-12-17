@@ -25,8 +25,6 @@ class TestAdminNavigation:
             admin_page.assert_section_opened(section, title)
 
     @pytest.mark.smoke
-    @pytest.mark.xfail(reason="BUG: сотрудник видит раздел «Пользователи и роли»",
-                       strict=True, raises=AssertionError)
     @allure.title("Сотрудник не может открыть администрирование")
     def test_employee_has_no_access(self, employee_page):
         """Сотрудник без доступа к админке не видит содержимое раздела «Пользователи»"""
