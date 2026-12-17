@@ -7,6 +7,13 @@ from faker import Faker
 faker = Faker("ru_RU")
 
 
+class SecretStr(str):
+    """Строка, чей repr скрыт: пароль не попадает в трейсбек pytest и отчёт Allure"""
+
+    def __repr__(self) -> str:
+        return "'***'"
+
+
 class DataGenerator:
     """Генератор тестовых данных: пользователи, партнёры, заказчики"""
 
@@ -30,12 +37,12 @@ class DataGenerator:
 
     @staticmethod
     def generate_random_password() -> str:
-        """Пароль: заглавная + 6 строчных букв, 3 цифры и спецсимвол «!»"""
+        """Пароль: заглавная + 6 строчных букв, 3 цифры и спецсимвол «!»; repr скрыт"""
         letters = random.choice(string.ascii_uppercase) + "".join(
             random.choices(string.ascii_lowercase, k=6)
         )
         digits = "".join(random.choices(string.digits, k=3))
-        return f"{letters}{digits}!"
+        return SecretStr(f"{letters}{digits}!")
 
     # ----- Партнёр и заказчик -----
     @staticmethod

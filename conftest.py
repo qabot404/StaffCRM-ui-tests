@@ -1,5 +1,7 @@
 import logging
+import re
 from datetime import date, timedelta
+from pathlib import Path
 
 import allure
 import pytest
@@ -11,10 +13,12 @@ from models.page_object_models import (
     StaffPartnersBlock,
     StaffUsersPage,
 )
-from resources.user_creds import EmployeeCreds, OwnerCreds
+from resources.user_creds import employee_creds, owner_creds
 from utils.data_generator import DataGenerator
 
 log = logging.getLogger(__name__)
+
+TRACE_DIR = Path("artifacts/traces")
 
 
 @pytest.hookimpl(wrapper=True)
@@ -35,8 +39,8 @@ def browser():
 
 
 @pytest.fixture
-def page(browser, request, tmp_path):
-    """Чистая вкладка; при падении (в том числе при входе) к отчёту прикладываются скриншот и trace"""
+def page(browser, request):
+    """Чистая вкладка; при падении к отчёту прикладывается скриншот, trace сохраняется локально"""
     context = browser.new_context()
     context.tracing.start(screenshots=True, snapshots=True)
     page = context.new_page()
@@ -45,21 +49,12 @@ def page(browser, request, tmp_path):
     reports = [getattr(request.node, f"rep_{stage}", None) for stage in ("setup", "call")]
     failed = any(report is not None and report.failed for report in reports)
 
-    if failed:
-        try:
-            allure.attach(
-                page.screenshot(full_page=True),
-                name="Скриншот при падении",
-                attachment_type=allure.attachment_type.PNG,
-            )
-        except Exception:  # упавшая страница не должна ломать teardown
-            log.warning("Не удалось сделать скриншот", exc_info=True)
-
     try:
         if failed:
-            trace_path = tmp_path / "trace.zip"
+            TRACE_DIR.mkdir(parents=True, exist_ok=True)
+            safe_name = re.sub(r"[^\w.-]+", "_", request.node.nodeid)[:80]
+            trace_path = TRACE_DIR / f"{safe_name}_{abs(hash(request.node.nodeid)) % 10_000}.zip"
             context.tracing.stop(path=str(trace_path))
-            allure.attach.file(str(trace_path), name="Playwright trace", extension="zip")
         else:
             context.tracing.stop()
     except Exception:
@@ -71,18 +66,20 @@ def page(browser, request, tmp_path):
 @pytest.fixture
 def owner_page(page):
     """Вкладка с входом под владельцем системы"""
+    creds = owner_creds()
     login_page = StaffLoginPage(page)
     login_page.open()
-    login_page.login(OwnerCreds.EMAIL, OwnerCreds.PASSWORD)
+    login_page.login(creds.email, creds.password)
     return page
 
 
 @pytest.fixture
 def employee_page(page):
     """Вкладка с входом под сотрудником без доступа к админке"""
+    creds = employee_creds()
     login_page = StaffLoginPage(page)
     login_page.open()
-    login_page.login(EmployeeCreds.EMAIL, EmployeeCreds.PASSWORD)
+    login_page.login(creds.email, creds.password)
     return page
 
 

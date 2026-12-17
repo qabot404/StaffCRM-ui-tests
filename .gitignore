@@ -12,6 +12,9 @@ __pycache__/
 allure-results/
 allure-report/
 
+# Trace упавших тестов (содержит введённые значения полей)
+artifacts/
+
 # IDE и система
 .idea/
 .DS_Store

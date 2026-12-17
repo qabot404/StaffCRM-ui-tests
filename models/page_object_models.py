@@ -46,8 +46,8 @@ class StaffLoginPage(BasePage):
 
     def login(self, email: str, password: str):
         """Ввод учётных данных и ожидание ухода со страницы логина"""
-        self.action.enter_text_to_element(self.email_input, email)
-        self.action.enter_text_to_element(self.password_input, password)
+        self.action.enter_text_to_element(self.email_input, email, secret=True)
+        self.action.enter_text_to_element(self.password_input, password, secret=True)
         self.action.click_element(self.login_button)
         self.page.wait_for_url(lambda url: LOGIN_PATH not in url)
 

@@ -1,6 +1,8 @@
 import allure
 from playwright.sync_api import Page
 
+SECRET_MARKERS = ("password", "pass", "pwd")
+
 
 class PageAction:
     """Базовые действия над страницей; каждое действие отображается шагом в Allure"""
@@ -20,10 +22,13 @@ class PageAction:
         self.page.wait_for_url(f"**{part}**")
 
     # ----- Действия с элементами -----
-    @allure.step("Ввод текста в поле '{locator}'")
-    def enter_text_to_element(self, locator: str, text: str):
-        """Заполнить поле ввода"""
-        self.page.fill(locator, text)
+    def enter_text_to_element(self, locator: str, text: str, secret: bool | None = None):
+        """Заполнить поле ввода; значения паролей в отчёт не попадают"""
+        if secret is None:
+            secret = any(marker in locator.lower() for marker in SECRET_MARKERS)
+        shown = "***" if secret else text
+        with allure.step(f"Ввод текста в поле '{locator}': {shown}"):
+            self.page.fill(locator, text)
 
     @allure.step("Клик по элементу '{locator}'")
     def click_element(self, locator: str):
