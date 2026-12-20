@@ -1,7 +1,7 @@
 import allure
 import pytest
-
-from constants import DEFAULT_PAGE_SIZE, PER_PAGE_KEY, TOTAL_KEY
+import math
+from constants import DEFAULT_PAGE_SIZE, PAGE_SIZES, PER_PAGE_KEY, TOTAL_KEY
 from models.page_object_models import StaffUsersPage
 from utils.data_generator import DataGenerator
 
@@ -135,15 +135,49 @@ class TestUsersPage:
             assert per_page == DEFAULT_PAGE_SIZE, f"Размер страницы {per_page}, ожидался {DEFAULT_PAGE_SIZE}"
             users_page.assert_rows_count(min(total, per_page))
 
+    @pytest.mark.regression
+    @pytest.mark.parametrize("size", PAGE_SIZES, ids=[f"size-{s}" for s in PAGE_SIZES])
+    @allure.title("Размер страницы {size}: переключение с последней страницы и возврат на 10")
+    def test_page_size_switch(self, owner_page, size):
+        """Размер страницы применяется при смене со старшей страницы, после возврата на 10 список показывает по 10 строк"""
+        users_page = StaffUsersPage(owner_page)
+
+        with allure.step("Открытие списка и чтение ответа сервера"):
+            info = users_page.open_and_get_list_info()
+            total = info[TOTAL_KEY]
+
+        if total <= DEFAULT_PAGE_SIZE:
+            pytest.skip(f"Пользователей {total}: переключение размера нечем проверить")
+
+        with allure.step("Переход на последнюю страницу"):
+            users_page.go_to_page(math.ceil(total / DEFAULT_PAGE_SIZE))
+
+        with allure.step(f"Выбор размера страницы {size}"):
+            info = users_page.select_page_size(size)
+
+        with allure.step(f"Проверка: perPage {size}, строк min({total}, {size})"):
+            assert info[PER_PAGE_KEY] == size, (
+                f"Размер страницы {info[PER_PAGE_KEY]}, ожидался {size}"
+            )
+            users_page.assert_rows_count(min(total, size))
+
+        with allure.step(f"Возврат на размер {DEFAULT_PAGE_SIZE}"):
+            info = users_page.select_page_size(DEFAULT_PAGE_SIZE)
+
+        with allure.step(f"Проверка: perPage {DEFAULT_PAGE_SIZE}, строк min({total}, {DEFAULT_PAGE_SIZE})"):
+            assert info[PER_PAGE_KEY] == DEFAULT_PAGE_SIZE, (
+                f"Размер страницы {info[PER_PAGE_KEY]}, ожидался {DEFAULT_PAGE_SIZE}"
+            )
+            users_page.assert_rows_count(min(total, DEFAULT_PAGE_SIZE))
+
     # ------------------------------------------------------------------
     # Негативные сценарии
     # ------------------------------------------------------------------
     @pytest.mark.negative
-    @allure.title("Пользователь с уже существующим e-mail не создаётся")
+    @allure.title("Дубль e-mail: пользователь видит сообщение, второй не создаётся")
     def test_duplicate_email(self, owner_page, created_user, test_user):
-        """Повторная регистрация с тем же e-mail не создаёт второго пользователя, как бы ни отказал стенд"""
+        """При занятом e-mail появляется сообщение об ошибке, а в списке остаётся один такой пользователь"""
         users_page = StaffUsersPage(owner_page)
-        sent = track_registration_requests(owner_page, only_post=True)
 
         with allure.step("Повторная попытка создать пользователя с тем же e-mail"):
             fill_create_form(
@@ -152,18 +186,9 @@ class TestUsersPage:
                 email=created_user["email"],
             )
             users_page.submit_create_form()
-            users_page.wait_requests_settled()
 
-        with allure.step("Фиксация реакции стенда"):
-            if not sent:
-                reaction = "Запрос не отправлен: дубль отбит на фронте"
-            else:
-                response = sent[0].response()
-                reaction = (
-                    f"{response.status}\n{response.text()}" if response
-                    else "Запрос отправлен, ответа нет"
-                )
-            allure.attach(reaction, name="Ответ на дубль", attachment_type=allure.attachment_type.TEXT)
+        with allure.step("Проверка: показано сообщение об ошибке"):
+            users_page.assert_duplicate_email_error()
 
         with allure.step("Проверка: в списке по-прежнему один такой пользователь"):
             users_page.open()

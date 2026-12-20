@@ -5,6 +5,7 @@ from playwright.sync_api import Page, expect, TimeoutError as PlaywrightTimeoutE
 from constants import (
     ADMIN_PATH,
     DIRECTORY_PATH,
+    ERR_DUPLICATE_EMAIL_PATTERN,
     HR_COLUMN_HEADER,
     LOGIN_PATH,
     PARTNER_API,
@@ -141,6 +142,24 @@ class StaffUsersPage(BasePage):
             self.open_url(self.url)
         self.action.wait_for_element(self.table_rows)
         return list_response.value.json()
+
+    def select_page_size(self, size: int) -> dict:
+        """Переключить размер страницы и вернуть ответ сервера списком"""
+        with self.page.expect_response(
+                lambda r: r.request.method == "GET" and "/api/v1/user/?" in r.url
+        ) as list_response:
+            self.page.get_by_role("button", name=str(size), exact=True).click()
+        self.action.wait_for_element(self.table_rows)
+        return list_response.value.json()
+
+    def go_to_page(self, number: int):
+        """Перейти на страницу списка с указанным номером"""
+        with self.page.expect_response(
+                lambda r: r.request.method == "GET" and "/api/v1/user/?" in r.url
+        ):
+            # Кнопки размера страницы (10, 20, 50, 100) тоже названы числами, поэтому берём последнюю найденную: это кнопка страницы
+            self.page.get_by_role("button", name=str(number), exact=True).last.click()
+        self.action.wait_for_element(self.table_rows)
 
     def _row(self, email: str):
         return self.page.locator(self.table_rows, has_text=email).first
@@ -306,6 +325,12 @@ class StaffUsersPage(BasePage):
 
     def assert_user_not_in_list(self, email: str):
         expect(self.page.locator(self.table_rows, has_text=email)).to_have_count(0)
+
+    def assert_duplicate_email_error(self):
+        """Пользователю показано сообщение, что такой e-mail уже занят"""
+        expect(
+            self.page.get_by_text(re.compile(ERR_DUPLICATE_EMAIL_PATTERN, re.I)).first
+        ).to_be_visible()
 
     def assert_user_deleted(self, email: str):
         """Выполнить поиск и убедиться, что пользователя в списке нет"""
