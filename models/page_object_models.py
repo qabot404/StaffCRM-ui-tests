@@ -148,7 +148,7 @@ class StaffUsersPage(BasePage):
         with self.page.expect_response(
                 lambda r: r.request.method == "GET" and "/api/v1/user/?" in r.url
         ) as list_response:
-            self.page.get_by_role("button", name=str(size), exact=True).click()
+            self.page.locator("button[class*='perPageButton']").get_by_text(str(size), exact=True).click()
         self.action.wait_for_element(self.table_rows)
         return list_response.value.json()
 
@@ -157,8 +157,7 @@ class StaffUsersPage(BasePage):
         with self.page.expect_response(
                 lambda r: r.request.method == "GET" and "/api/v1/user/?" in r.url
         ):
-            # Кнопки размера страницы (10, 20, 50, 100) тоже названы числами, поэтому берём последнюю найденную: это кнопка страницы
-            self.page.get_by_role("button", name=str(number), exact=True).last.click()
+            self.page.locator("button[class*='pageButton']").get_by_text(str(number), exact=True).click()
         self.action.wait_for_element(self.table_rows)
 
     def _row(self, email: str):

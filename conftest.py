@@ -49,6 +49,16 @@ def page(browser, request):
     reports = [getattr(request.node, f"rep_{stage}", None) for stage in ("setup", "call")]
     failed = any(report is not None and report.failed for report in reports)
 
+    if failed:
+        try:
+            allure.attach(
+                page.screenshot(full_page=True),
+                name="Скриншот при падении",
+                attachment_type=allure.attachment_type.PNG,
+            )
+        except Exception:
+            log.warning("Не удалось сделать скриншот", exc_info=True)
+
     try:
         if failed:
             TRACE_DIR.mkdir(parents=True, exist_ok=True)
